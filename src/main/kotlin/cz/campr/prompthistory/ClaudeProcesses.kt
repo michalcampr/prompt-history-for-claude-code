@@ -1,6 +1,7 @@
 package cz.campr.prompthistory
 
 import com.google.gson.JsonParser
+import com.intellij.util.EnvironmentUtil
 import java.io.File
 import kotlin.jvm.optionals.getOrNull
 
@@ -29,5 +30,7 @@ class ClaudeProcesses(private val sessionsDir: File) {
     }
 }
 
+// EnvironmentUtil, not System.getenv: an IDE started from Toolbox or a desktop launcher
+// does not see variables exported only in the shell rc; EnvironmentUtil loads the login shell's.
 internal fun claudeConfigDir(): File =
-    File(System.getenv("CLAUDE_CONFIG_DIR")?.takeIf { it.isNotBlank() } ?: (System.getProperty("user.home") + "/.claude"))
+    File(EnvironmentUtil.getValue("CLAUDE_CONFIG_DIR")?.takeIf { it.isNotBlank() } ?: (System.getProperty("user.home") + "/.claude"))

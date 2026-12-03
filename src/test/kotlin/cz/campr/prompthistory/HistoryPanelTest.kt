@@ -172,3 +172,178 @@ class SessionPhaseTest {
         assertEquals("title   · 1", text("just a question"))
     }
 }
+
+class AutoScrollTest {
+    private fun session(id: String, turns: Int, start: Long = 0) =
+        Session(id, id, (1..turns).map { Turn(Instant.ofEpochSecond((start + it) * 60), "p$it", "a$it") })
+
+    // Headless components have no peer, so validate() is a no-op; lay out by hand.
+    private fun layOut(p: HistoryPanel) {
+        p.component.doLayout()
+        p.component.viewport.doLayout()
+    }
+
+    // Much shorter than 20 prompts with answers, so the tree scrolls.
+    private fun panel() = HistoryPanel(null, poll = false).apply {
+        component.setSize(300, 100)
+        component.doLayout()
+    }
+
+    private fun lastRowVisible(p: HistoryPanel): Boolean {
+        layOut(p)
+        return p.tree.visibleRect.contains(p.tree.getRowBounds(p.tree.rowCount - 1))
+    }
+
+    private fun scrollTo(p: HistoryPanel, row: Int) {
+        layOut(p)
+        p.tree.scrollRectToVisible(p.tree.getRowBounds(row))
+    }
+
+    @Test
+    fun `new prompt scrolls into view when the view was at the bottom`() {
+        val p = panel()
+        p.update(listOf(session("s", 20)), "s")
+        p.update(listOf(session("s", 21)), "s")
+        assertTrue(lastRowVisible(p))
+    }
+
+    @Test
+    fun `new prompt does not move the view when scrolled up`() {
+        val p = panel()
+        p.update(listOf(session("s", 20)), "s")
+        scrollTo(p, 0)
+        p.update(listOf(session("s", 21)), "s")
+        assertEquals(0, p.component.viewport.viewPosition.y)
+    }
+
+    @Test
+    fun `switching the terminal tab scrolls to the last prompt`() {
+        val p = panel()
+        val both = listOf(session("a", 20), session("b", 20, start = 100))
+        p.update(both, "a")
+        scrollTo(p, 0)
+        p.update(both, "b")
+        assertTrue(lastRowVisible(p))
+    }
+
+    @Test
+    fun `all sessions view does not scroll`() {
+        val p = panel()
+        p.showAll = true
+        p.update(listOf(session("old", 20), session("new", 20, start = 100)), null)
+        scrollTo(p, p.tree.rowCount - 1)
+        val y = p.component.viewport.viewPosition.y
+        p.update(listOf(session("old", 20), session("new", 21, start = 100)), null)
+        assertEquals(y, p.component.viewport.viewPosition.y)
+    }
+}
+
+class PromptTooltipTest {
+    @Test
+    fun `multiline prompt tooltip keeps its lines and escapes markup`() {
+        val r = Renderer()
+        r.getTreeCellRendererComponent(javax.swing.JTree(), DefaultMutableTreeNode(Turn(null, "fix <div>\n& this", null)), false, false, true, 0, false)
+        assertEquals("<html>fix &lt;div&gt;<br>&amp; this</html>", r.toolTipText)
+    }
+}
+
+class PromptActionsTest {
+    private val session = Session("abc-123", "t", listOf(Turn(null, "first\nsecond line", "answer")))
+
+    private fun panelWithSelection(vararg idx: Int): HistoryPanel {
+        val panel = HistoryPanel(null, poll = false)
+        panel.render(listOf(session))
+        var node = panel.tree.model.root as DefaultMutableTreeNode
+        val nodes = mutableListOf(node)
+        for (i in idx) {
+            node = node.getChildAt(i) as DefaultMutableTreeNode
+            nodes += node
+        }
+        panel.tree.selectionPath = TreePath(nodes.toTypedArray())
+        return panel
+    }
+
+    @Test
+    fun `prompt row copies the whole prompt`() {
+        assertEquals("first\nsecond line", panelWithSelection(0, 0).selectedPrompt())
+    }
+
+    @Test
+    fun `answer row copies the prompt it answers`() {
+        assertEquals("first\nsecond line", panelWithSelection(0, 0, 0).selectedPrompt())
+    }
+
+    @Test
+    fun `session row has no prompt to copy`() {
+        org.junit.Assert.assertNull(panelWithSelection(0).selectedPrompt())
+    }
+
+    @Test
+    fun `any row of a session gives its resume command`() {
+        assertEquals("claude --resume abc-123", panelWithSelection(0).selectedResumeCommand())
+        assertEquals("claude --resume abc-123", panelWithSelection(0, 0, 0).selectedResumeCommand())
+    }
+
+    @Test
+    fun `nothing selected, nothing to copy`() {
+        val panel = HistoryPanel(null, poll = false)
+        panel.render(listOf(session))
+        org.junit.Assert.assertNull(panel.selectedPrompt())
+        org.junit.Assert.assertNull(panel.selectedResumeCommand())
+    }
+}
+
+class GuardedTaskTest {
+    @Test
+    fun `scheduled task keeps running after an Error`() {
+        val runs = java.util.concurrent.CountDownLatch(2)
+        val executor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
+        try {
+            executor.scheduleWithFixedDelay(guarded("test") {
+                runs.countDown()
+                throw StackOverflowError("boom")
+            }, 0, 10, java.util.concurrent.TimeUnit.MILLISECONDS)
+            assertTrue(runs.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+}
+
+class NewSessionExpansionTest {
+    private fun s(id: String, min: Long) = Session(id, id, listOf(Turn(Instant.ofEpochSecond(min * 60), "p-$id", null)))
+
+    private fun expanded(panel: HistoryPanel): Map<String, Boolean> {
+        val root = panel.tree.model.root as DefaultMutableTreeNode
+        return (0 until root.childCount).associate {
+            val node = root.getChildAt(it) as DefaultMutableTreeNode
+            (node.userObject as Session).id to panel.tree.isExpanded(TreePath(node.path))
+        }
+    }
+
+    private fun allSessions() = HistoryPanel(null, poll = false).apply { showAll = true }
+
+    @Test
+    fun `first load expands only the newest session`() {
+        val panel = allSessions()
+        panel.update(listOf(s("a", 1), s("b", 2), s("c", 3)), null)
+        assertEquals(mapOf("c" to true, "b" to false, "a" to false), expanded(panel))
+    }
+
+    @Test
+    fun `session started later appears expanded`() {
+        val panel = allSessions()
+        panel.update(listOf(s("a", 1), s("b", 2)), null)
+        panel.update(listOf(s("a", 1), s("b", 2), s("c", 3)), null)
+        assertEquals(true, expanded(panel)["c"])
+        assertEquals(false, expanded(panel)["a"])
+    }
+
+    @Test
+    fun `switching to all sessions does not expand the others`() {
+        val panel = HistoryPanel(null, poll = false)
+        panel.update(listOf(s("a", 1), s("b", 2), s("c", 3)), "c")
+        panel.showAll = true
+        assertEquals(mapOf("c" to true, "b" to false, "a" to false), expanded(panel))
+    }
+}
