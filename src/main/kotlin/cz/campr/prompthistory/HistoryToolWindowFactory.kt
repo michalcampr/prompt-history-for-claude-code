@@ -302,6 +302,9 @@ internal class HistoryPanel(
     }
 
     private fun syncTurns(sNode: DefaultMutableTreeNode, session: Session) {
+        while (sNode.childCount > session.turns.size) {
+            model.removeNodeFromParent(sNode.lastChild as DefaultMutableTreeNode)
+        }
         val known = sNode.childCount
         for ((i, turn) in session.turns.withIndex()) {
             if (i < known) {
@@ -321,7 +324,11 @@ internal class HistoryPanel(
     }
 
     private fun syncAnswer(tNode: DefaultMutableTreeNode, turn: Turn) {
-        val answer = turn.answer ?: return
+        val answer = turn.answer
+        if (answer == null) {
+            if (tNode.childCount > 0) model.removeNodeFromParent(tNode.getChildAt(0) as DefaultMutableTreeNode)
+            return
+        }
         if (tNode.childCount == 0) {
             model.insertNodeInto(DefaultMutableTreeNode(AnswerLine(answer)), tNode, 0)
             // An answer arrived for a shown prompt (a leaf so far, so not collapsible): show it.

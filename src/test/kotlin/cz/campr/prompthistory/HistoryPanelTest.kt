@@ -49,6 +49,21 @@ class HistoryPanelTest {
     }
 
     @Test
+    fun `rewritten transcript drops turns and answers it no longer has`() {
+        val panel = HistoryPanel(null, poll = false)
+        panel.render(listOf(Session("s", "t", listOf(turn("p1", "a1", 1), turn("p2", "a2", 2), turn("p3", "a3", 3)))))
+
+        panel.render(listOf(Session("s", "t", listOf(turn("p1", "a1", 1), turn("p2", null, 2)))))
+
+        val sNode = path(panel, 0).lastPathComponent as DefaultMutableTreeNode
+        assertEquals(listOf("p1", "p2"), (0 until sNode.childCount).map {
+            ((sNode.getChildAt(it) as DefaultMutableTreeNode).userObject as Turn).prompt
+        })
+        assertEquals(1, sNode.getChildAt(0).childCount)
+        assertEquals(0, sNode.getChildAt(1).childCount)
+    }
+
+    @Test
     fun `sessions appearing after the list was emptied are visible`() {
         val panel = HistoryPanel(null, poll = false)
         panel.render(listOf(Session("a", null, listOf(turn("x", null, 1)))))
